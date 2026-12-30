@@ -68,6 +68,7 @@ export type {
 export type {
   SurfaceAction,
   SurfaceDeclaration,
+  SurfaceEventTarget,
   PageWindowAction,
   SurfacePageAction,
   SurfacePageRequest,

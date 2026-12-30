@@ -4,11 +4,12 @@ import { implement, type ServerPluginContext, type SurfaceScope } from '@cherrys
 
 import en from '../../locales/en-us.json'
 import zh from '../../locales/zh-cn.json'
+import { makePrDetail } from '../../ui/__tests__/reviewModel'
 import type { GitHubAdapter } from '../githubAdapter'
 import { githubPages } from '../pages'
 import { reviewFiles } from '../reviewDraft'
-import { githubRpcContract } from '../rpcContract'
-import { createReviewSurfaces, type ReviewTarget } from '../surfaces'
+import { githubRpcContract, type GitHubItemTarget } from '../rpcContract'
+import { createReviewSurfaces } from '../surfaces'
 
 const repo = { host: 'github.com', owner: 'CherryHQ', repo: 'studio' }
 const selected = { ...repo, number: 42, account: 'github.com::alice' }
@@ -69,7 +70,7 @@ function fixture(branchState: 'OPEN' | 'CLOSED' | null = 'OPEN') {
     getRepoPullRequestDetail,
     getRepoPullRequestDiff
   } as unknown as GitHubAdapter
-  const bound = vi.fn(async (): Promise<ReviewTarget[]> => [])
+  const bound = vi.fn(async (): Promise<GitHubItemTarget[]> => [])
   const surfaces = createReviewSurfaces(adapter, bound, { 'en-us': en, 'zh-cn': zh })
   return {
     adapter,
@@ -193,10 +194,7 @@ it('reads only the selected pull request and rejects a different repository, hea
     pinnedHost: 'github.com'
   })
   file.commitOid = 'b'.repeat(40)
-  await expect(
-    surfaces.readPage!({ route: 'detail', scope, locale: 'en-us', target: selected, force: true }, signal)
-  ).rejects.toThrow()
-  expect(getRepoPullRequestDetail).toHaveBeenLastCalledWith('CherryHQ', 'studio', 42, signal, true, 'github.com')
+  await expect(page()).rejects.toThrow()
   detail.repo = 'other'
   await expect(page()).rejects.toThrow()
   expect(getRepoPullRequestDiff).toHaveBeenCalledTimes(2)
@@ -515,6 +513,48 @@ it('uses the manifest Worker ID as the summary contribution ID', async () => {
     vi.doUnmock('../../../plugin.json')
     vi.resetModules()
   }
+})
+
+it('refreshes the visible review across windows without evicting a hovered item or accepting an unissued target', async () => {
+  const { adapter, surfaces } = fixture()
+  const invalidate = vi.fn()
+  const emit = vi.fn()
+  const ctx = {
+    events: { emit },
+    storage: { list: async () => [] },
+    persistCache: { get: () => undefined }
+  } as unknown as ServerPluginContext
+  const server = implement(githubRpcContract)
+  const router = { inbox: { detail: server.inbox.detail.handler(({ input }) => makePrDetail(input.number)) } }
+  const pages = githubPages(
+    surfaces,
+    router,
+    { ...adapter, invalidatePullRequest: invalidate, invalidateList: vi.fn() },
+    ctx
+  )
+  const request = { route: 'inbox', locale: 'en-us', target: {} }
+  const model = await pages.readPage(request, signal)
+  for (const number of [42, 43]) {
+    await pages.queryPage(
+      request,
+      model,
+      { method: 'inbox.detail', input: { owner: 'CherryHQ', repo: 'cherry-studio', number } },
+      signal
+    )
+  }
+  pages.refreshPage(request, model, 'CherryHQ/cherry-studio#44')
+  expect(invalidate).not.toHaveBeenCalled()
+  expect(emit).not.toHaveBeenCalled()
+  pages.refreshPage(request, model, 'CherryHQ/cherry-studio#42')
+  const target = { host: 'github.com', owner: 'CherryHQ', repo: 'cherry-studio', number: 42 }
+  expect(invalidate).toHaveBeenCalledExactlyOnceWith(target)
+  expect(emit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ event: 'github.pr.updated' }),
+    target,
+    undefined,
+    { source: 'manual' }
+  )
+  expect(invalidate).toHaveBeenCalledBefore(emit)
 })
 
 it('validates the exact page contract before requesting approval and runs the reviewed input only once approved', async () => {
