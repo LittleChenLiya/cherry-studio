@@ -24,6 +24,7 @@ import {
 
 import { githubEvents } from '../events'
 import { PR_ARTIFACT_CREDENTIAL_CHANGED, selectPrArtifacts } from '../prArtifacts'
+import { summarizePrChecks } from '../review'
 import { CliBinaryUnavailableError, CliCommandError, type GhCliRunner } from './cli'
 import type {
   AccountIssueDetail,
@@ -338,7 +339,8 @@ export interface GitHubAdapter {
     owner: string,
     repo: string,
     workspacePaths: readonly string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    pinnedHost?: string
   ): Promise<Array<{ readonly path: string; readonly remoteName: string }>>
   preflightCloneRepo(
     owner: string,
@@ -746,27 +748,6 @@ export function mapRawChecks(rawList: unknown): PullRequestCheck[] {
   })
 }
 
-function summarizePrChecks(checks: readonly PullRequestCheck[]): {
-  readonly checksTotal: number
-  readonly checksPassed: number
-  readonly checksFailed: number
-  readonly checksPending: number
-} {
-  let checksPassed = 0
-  let checksFailed = 0
-  let checksPending = 0
-  for (const check of checks) {
-    if (check.normalizedState === 'SUCCESS') {
-      checksPassed += 1
-    } else if (check.normalizedState === 'FAILURE' || check.normalizedState === 'CANCELLED') {
-      checksFailed += 1
-    } else if (check.normalizedState === 'PENDING') {
-      checksPending += 1
-    }
-  }
-  return { checksTotal: checks.length, checksPassed, checksFailed, checksPending }
-}
-
 function normalizePrState(raw: unknown): PullRequestSummary['state'] {
   if (raw === 'MERGED' || raw === 'CLOSED' || raw === 'OPEN') return raw
   return 'OPEN'
@@ -908,6 +889,7 @@ const PR_LOOKUP_NODE_SELECTION = `
           statusCheckRollup {
             state
             contexts(first: 100) {
+              totalCount
               pageInfo {
                 hasNextPage
                 endCursor
@@ -2434,6 +2416,7 @@ function resolvePrHeadFromRepo(opts: {
 interface RawRollupObject {
   readonly state?: string | null
   readonly contexts?: {
+    readonly totalCount?: number
     readonly pageInfo?: { readonly hasNextPage?: boolean; readonly endCursor?: string | null }
     readonly nodes?: unknown[]
   }
@@ -2441,6 +2424,7 @@ interface RawRollupObject {
 }
 
 function extractGraphqlCheckRollup(rollup: unknown): {
+  readonly totalCount?: number
   readonly nodes: unknown[]
   readonly hasNextPage: boolean
   readonly endCursor: string | null
@@ -2454,6 +2438,7 @@ function extractGraphqlCheckRollup(rollup: unknown): {
     if (Array.isArray(obj.contexts?.nodes)) {
       return {
         nodes: obj.contexts.nodes,
+        totalCount: obj.contexts.totalCount,
         hasNextPage: Boolean(obj.contexts.pageInfo?.hasNextPage),
         endCursor: obj.contexts.pageInfo?.endCursor ?? null,
         state: obj.state ?? null
@@ -2847,6 +2832,7 @@ export function createGhCliGitHubAdapter(
   const workspaceStatusCache = createManagedCacheNamespace<WorkspaceGitHubStatus>('workspace', 30)
   const prInboxCache = createManagedCacheNamespace<AccountPullRequestInbox>('prInbox', 20)
   const prDetailCache = createManagedCacheNamespace<AccountPullRequestDetail | null>('prDetail', 50)
+  const prArtifactsCache = createManagedCacheNamespace<PrArtifactsResult>('prArtifacts', 10)
   const prDiffCache = createManagedCacheNamespace<{
     readonly diff: string
     readonly truncated: boolean
@@ -3021,6 +3007,13 @@ export function createGhCliGitHubAdapter(
 
   // Keep the last observed credential per host. The renderer receives only its opaque ID.
   const artifactCredentials = new Map<string, { token: string; id: string }>()
+  function forgetCredential(host: string) {
+    if (!artifactCredentials.delete(host)) return
+    // A new token can carry different repository access even for the same login.
+    invalidateCaches()
+    clearPersistedRepoLists()
+  }
+
   async function readArtifactCredential(host: string, signal?: AbortSignal) {
     let token: string
     try {
@@ -3029,16 +3022,17 @@ export function createGhCliGitHubAdapter(
     } catch {
       // Never forward stdout or an error containing credential lookup output.
       signal?.throwIfAborted()
-      artifactCredentials.delete(host)
+      forgetCredential(host)
       throw new PluginError(PR_ARTIFACT_CREDENTIAL_CHANGED, 'Cannot read the active GitHub CLI credential.')
     }
     signal?.throwIfAborted()
     if (!token) {
-      artifactCredentials.delete(host)
+      forgetCredential(host)
       throw new PluginError(PR_ARTIFACT_CREDENTIAL_CHANGED, 'No active GitHub CLI credential.')
     }
     const current = artifactCredentials.get(host)
     if (current?.token === token) return current
+    forgetCredential(host)
     const credential = { token, id: randomUUID() }
     artifactCredentials.set(host, credential)
     return credential
@@ -3494,6 +3488,7 @@ export function createGhCliGitHubAdapter(
       }
     }
 
+    checksTotal = Math.max(checksTotal, initialRollup.totalCount ?? 0)
     return {
       summary: {
         number: picked.number,
@@ -3504,6 +3499,10 @@ export function createGhCliGitHubAdapter(
         headRefName: picked.headRefName ?? opts.headBranch,
         baseRefName: picked.baseRefName ?? '',
         reviewDecision: normalizeReviewDecision(picked.reviewDecision),
+        checksState: normalizeRollupChecksState(
+          { state: rollupState ?? undefined },
+          { checksTotal, checksFailed, checksPending }
+        ),
         checksTotal,
         checksPassed,
         checksFailed,
@@ -3968,64 +3967,71 @@ export function createGhCliGitHubAdapter(
       return (await readArtifactCredential(resolveNormalizedGitHubHost(host), signal)).id
     },
 
-    async listPrArtifacts({ host, owner, repo, number, headRefOid, credential }, signal) {
+    async listPrArtifacts({ host, owner, repo, number, headRefOid, credential, force }, signal) {
       assertValidOwnerRepo(owner, repo)
       const hostname = resolveNormalizedGitHubHost(host)
       const active = await readArtifactCredential(hostname, signal)
       if (active.id !== credential) {
         throw new PluginError(PR_ARTIFACT_CREDENTIAL_CHANGED, 'The active GitHub CLI credential changed.')
       }
-      // Both queries use the credential we checked, even if the CLI account changes during the read.
-      const env = { GH_TOKEN: active.token, GH_ENTERPRISE_TOKEN: active.token }
-      const listVersions = async (commitOid: string): Promise<PrArtifact[]> => {
-        const endpoint = `repos/${owner}/${repo}/pulls/${number}/artifacts?per_page=100&commit_oid=${encodeURIComponent(commitOid)}`
-        const { stdout } = await runGhWithRetry(['api', '--hostname', hostname, endpoint, '--paginate', '--slurp'], {
-          host: hostname,
-          env,
-          signal
-        })
-        const pages: Array<
-          Array<{
-            number: number
-            name: string
-            type?: string | null
-            body: string
-            commit_oid?: string | null
-            creator?: { login: string } | null
-          }>
-        > = JSON.parse(stdout)
-        return pages.flat().map(({ number, name, type, body, commit_oid, creator }) => ({
-          number,
-          name,
-          type: type || 'generic',
-          body,
-          commitOid: commit_oid ?? null,
-          author: creator?.login ?? null
-        }))
-      }
-
-      try {
-        // `all` returns one version per artifact, which may differ from the version for the displayed head.
-        const [revision, latest] = await Promise.allSettled([
-          listVersions(headRefOid ?? 'current'),
-          listVersions('all')
-        ])
-        const scoped = revision.status === 'fulfilled' ? revision.value : []
-        const all = latest.status === 'fulfilled' ? latest.value : []
-        if (revision.status === 'rejected' && !all.length) throw revision.reason
-        if (latest.status === 'rejected' && !scoped.length) throw latest.reason
-
-        // A commit-scoped read can include unlinked fallbacks. Prefer the latest version for those.
-        const preferred = scoped.filter((item) =>
-          headRefOid ? item.commitOid === headRefOid : item.commitOid !== null
-        )
-        return {
-          reports: selectPrArtifacts(headRefOid, preferred, all, scoped),
-          failedQuery: revision.status === 'rejected' ? 'revision' : latest.status === 'rejected' ? 'all' : undefined
+      const readReports = async (loadSignal?: AbortSignal): Promise<PrArtifactsResult> => {
+        // Both queries use the credential we checked, even if the CLI account changes during the read.
+        const env = { GH_TOKEN: active.token, GH_ENTERPRISE_TOKEN: active.token }
+        const listVersions = async (commitOid: string): Promise<PrArtifact[]> => {
+          const endpoint = `repos/${owner}/${repo}/pulls/${number}/artifacts?per_page=100&commit_oid=${encodeURIComponent(commitOid)}`
+          const { stdout } = await runGhWithRetry(['api', '--hostname', hostname, endpoint, '--paginate', '--slurp'], {
+            host: hostname,
+            env,
+            signal: loadSignal
+          })
+          const pages: Array<
+            Array<{
+              number: number
+              name: string
+              type?: string | null
+              body: string
+              commit_oid?: string | null
+              creator?: { login: string } | null
+            }>
+          > = JSON.parse(stdout)
+          return pages.flat().map(({ number, name, type, body, commit_oid, creator }) => ({
+            number,
+            name,
+            type: type || 'generic',
+            body,
+            commitOid: commit_oid ?? null,
+            author: creator?.login ?? null
+          }))
         }
-      } catch (err) {
-        mapAdapterError(err, 'Failed to fetch pull request artifacts')
+
+        try {
+          // `all` returns one version per artifact, which may differ from the version for the displayed head.
+          const [revision, latest] = await Promise.allSettled([
+            listVersions(headRefOid ?? 'current'),
+            listVersions('all')
+          ])
+          const scoped = revision.status === 'fulfilled' ? revision.value : []
+          const all = latest.status === 'fulfilled' ? latest.value : []
+          if (revision.status === 'rejected' && !all.length) throw revision.reason
+          if (latest.status === 'rejected' && !scoped.length) throw latest.reason
+
+          // A commit-scoped read can include unlinked fallbacks. Prefer the latest version for those.
+          const preferred = scoped.filter((item) =>
+            headRefOid ? item.commitOid === headRefOid : item.commitOid !== null
+          )
+          return {
+            reports: selectPrArtifacts(headRefOid, preferred, all, scoped),
+            failedQuery: revision.status === 'rejected' ? 'revision' : latest.status === 'rejected' ? 'all' : undefined
+          }
+        } catch (err) {
+          mapAdapterError(err, 'Failed to fetch pull request artifacts')
+        }
       }
+      if (!headRefOid) return readReports(signal)
+      const key = JSON.stringify([hostname, credential, owner, repo, number, headRefOid])
+      return prArtifactsCache.read(key, 120_000, force, signal, readReports, {
+        shouldCache: (result) => !result.failedQuery
+      })
     },
 
     async getCheckLog(workspacePath, runId, opts, signal) {
@@ -5803,12 +5809,11 @@ export function createGhCliGitHubAdapter(
       }
     },
 
-    async matchLocalWorkspaces(owner, repo, workspacePaths, signal) {
+    async matchLocalWorkspaces(owner, repo, workspacePaths, signal, pinnedHost) {
       assertValidOwnerRepo(owner, repo)
       const vcs = opts.getVcsProvider()
       if (!vcs || workspacePaths.length === 0) return []
-      const settings = await getSettings()
-      const targetHost = normalizeGitHubHost(settings.githubHost)
+      const targetHost = normalizeGitHubHost(pinnedHost ?? (await getSettings()).githubHost)
 
       const results = await Promise.all(
         workspacePaths.map(async (workspacePath) => {

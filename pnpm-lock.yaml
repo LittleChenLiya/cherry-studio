@@ -3352,12 +3352,6 @@ importers:
       '@cherrystudio/plugin-vcs':
         specifier: workspace:*
         version: link:../vcs
-      '@cherrystudio/ui':
-        specifier: workspace:*
-        version: link:../../packages/ui
-      lucide-react:
-        specifier: ^0.545.0
-        version: 0.545.0(react@19.3.1)
       zod:
         specifier: 4.6.6
         version: 4.6.6
@@ -3365,21 +3359,42 @@ importers:
       '@cherrystudio/plugin-cli':
         specifier: workspace:*
         version: link:../../packages/plugin-cli
+      '@cherrystudio/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@types/node':
         specifier: 24.10.4
         version: 24.10.4
       '@types/react':
         specifier: ^19.2.7
         version: 19.2.7
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.7)
       '@typescript/native':
         specifier: npm:typescript@7.1.2
         version: typescript@7.1.2
+      i18next:
+        specifier: ^23.11.5
+        version: 23.16.8
+      lucide-react:
+        specifier: ^0.545.0
+        version: 0.545.0(react@19.3.1)
       react:
         specifier: 19.3.1
         version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
       react-reconciler:
         specifier: 0.34.0
         version: 0.34.0(react@19.3.1)
+      tailwindcss:
+        specifier: ^4.3.3
+        version: 4.3.3
+      tw-animate-css:
+        specifier: ^1.3.8
+        version: 1.4.0
       typescript:
         specifier: 7.1.2
         version: 7.1.2

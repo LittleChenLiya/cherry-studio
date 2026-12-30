@@ -11,7 +11,18 @@
       "native": {
         "server": "./com.cherryai.studio/server/index.mjs"
       },
-      "hostAccess": ["agent.context.provide", "ui.worker"],
+      "hostAccess": [
+        "agent.context.provide",
+        "ui.worker",
+        "agent.list",
+        "agent.sessions.get",
+        "agent.sessions.create",
+        "agent.turns.submit",
+        "agent.conversation.embed",
+        "agent.sessions.archive",
+        "workspace.list",
+        "workspace.register"
+      ],
       "workers": {
         "protocol": 1,
         "summary": { "id": "github-pr-summary", "entry": "./com.cherryai.studio/workers/summary.mjs" }

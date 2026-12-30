@@ -2094,6 +2094,41 @@ describe('createGhCliGitHubAdapter', () => {
     expect(calls.some((args) => args[0] === 'pr' && args[1] === 'create')).toBe(false)
   })
 
+  it('keeps the rollup failure when a workspace sees only successful check contexts', async () => {
+    const { provider } = createMockVcs()
+    const { runner } = createMockGh((args) => {
+      if (args[0] === '--version') return { stdout: 'gh version 2.65.0\n' }
+      if (args[0] === 'auth') return { stdout: 'Logged in to github.com account dev\n' }
+      const rollup = {
+        state: 'FAILURE',
+        contexts: {
+          totalCount: 1001,
+          nodes: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }]
+        }
+      }
+      const pr = {
+        number: 42,
+        title: 'Widgets',
+        state: 'OPEN',
+        url: 'https://github.com/CherryHQ/cherry-studio/pull/42',
+        headRefName: 'feat/test-pr',
+        baseRefName: 'main',
+        headRepositoryOwner: { login: 'CherryHQ' },
+        commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] }
+      }
+      return { stdout: JSON.stringify({ data: { repository: { pullRequests: { nodes: [pr] } } } }) }
+    })
+    const adapter = createGhCliGitHubAdapter(runner, { getVcsProvider: () => provider })
+    const { pr } = await adapter.getWorkspaceStatus('/repo')
+    expect(pr).toMatchObject({
+      number: 42,
+      checksState: 'FAILURE',
+      checksTotal: 1001,
+      checksPassed: 1,
+      checksFailed: 0
+    })
+  })
+
   it('queries OPEN PRs across pages before falling back to MERGED/CLOSED and paginates >100 check contexts with rollup fallback', async () => {
     const { provider } = createMockVcs({ branch: 'feat/many-prs', dirtyCount: 0 })
 
@@ -3978,15 +4013,20 @@ describe('review workflow mutations', () => {
         ])
       )
     }
+    await expect(adapter.listPrArtifacts({ ...target })).resolves.toMatchObject({
+      reports: [expected[0], checks, ...expected.slice(1), recent]
+    })
     await expect(adapter.listPrArtifacts({ ...target, repo: '../elsewhere' })).rejects.toThrow()
     expect(calls.filter(([command]) => command === 'api')).toHaveLength(2)
 
     expect(await adapter.listPrArtifacts({ ...target, headRefOid: undefined })).toEqual({
       reports: [...expected, checks, recent]
     })
+    await adapter.listPrArtifacts({ ...target, force: true })
+    expect(calls.filter(([command]) => command === 'api')).toHaveLength(6)
     token = 'fake-token-bob'
     await expect(adapter.listPrArtifacts(target)).rejects.toThrow('The active GitHub CLI credential changed.')
-    expect(calls.filter(([command]) => command === 'api')).toHaveLength(4)
+    expect(calls.filter(([command]) => command === 'api')).toHaveLength(6)
     const bobCredential = await adapter.getPrArtifactCredential(target.host)
     expect(bobCredential).not.toBe(target.credential)
     token = 'fake-token-alice'
@@ -4332,6 +4372,27 @@ describe('PR review regressions — adapter & inbox contracts', () => {
     await adapter.setRepoFileViewed('CherryHQ', 'cherry-studio', 9, 'c.ts', true)
     expect(nodeLookupCalls).toBe(2)
     expect(calls.length).toBeGreaterThan(prevCallCount)
+  })
+
+  it('retires shared data after a new credential even if the CLI login is unchanged', async () => {
+    let token = 'first'
+    const { runner } = createMockGh(() => ({ stdout: token }))
+    const cache = createPluginCache({ memoryCache: new Map() })
+    const adapter = createGhCliGitHubAdapter(runner, { getVcsProvider: () => null, cache })
+    const credential = () => adapter.getPrArtifactCredential('github.com')
+    const login = await credential()
+    const details = cache.namespace('prDetail')
+    const key = 'github.com:trial/widgets#42'
+    details.set(key, { title: 'Previously authorized' })
+    expect(await credential()).toBe(login)
+    expect(details.get(key)).toBeDefined()
+    token = 'second'
+    expect(await credential()).not.toBe(login)
+    expect(details.get(key)).toBeUndefined()
+    details.set(key, { title: 'Authorized by the second token' })
+    token = ''
+    await expect(credential()).rejects.toThrow()
+    expect(details.get(key)).toBeUndefined()
   })
 
   it('invalidates cached PR and issue data when authenticated account switches', async () => {
