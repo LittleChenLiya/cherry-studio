@@ -37,7 +37,6 @@ const WORKTREE_ENTITY_NAMESPACE = 'worktree'
 export interface CreateGitVcsProviderOptions {
   /** Directory for the throwaway Git index files `captureTreeSnapshot` writes. */
   readonly tempDir: string
-  readonly onCheckout?: () => void
   readonly storage?: PluginStorageHandle
 }
 
@@ -484,7 +483,6 @@ export function createGitVcsProvider(git: Git, opts: CreateGitVcsProviderOptions
         await git.run(args, { cwd: root, signal })
       } finally {
         invalidateCaches()
-        opts.onCheckout?.()
       }
     },
 
@@ -777,7 +775,7 @@ export function createGitVcsProvider(git: Git, opts: CreateGitVcsProviderOptions
         if (remote === '.') {
           throw new PluginError(PluginErrorCode.INVALID_ARGUMENT, 'Cannot publish to the current repository (".").', {
             outcome: 'response-received',
-            data: { reason: 'local_publish_target' }
+            data: { reason: 'local_publish_target', labelKey: 'changes.push.local_target' }
           })
         }
       }
