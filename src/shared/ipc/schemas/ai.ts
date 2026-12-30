@@ -2,6 +2,7 @@ import type { EmbeddingModelUsage, LanguageModelUsage, ModelMessage } from 'ai'
 import * as z from 'zod'
 
 import type { RuntimeAccountResult, SubscriptionUsageResult } from '@cherrystudio/agent-runtime'
+import { CanonicalToolCallSchema } from '@cherrystudio/agent-runtime/tools'
 import { imageParamsSchema } from '@cherrystudio/provider-registry'
 import type { AgentAttachmentSelection } from '@cherrystudio/remote-protocol/agent'
 import { AgentConfigChangePreviewSchema } from '@shared/ai/agentConfigToolOutput'
@@ -25,6 +26,7 @@ import {
   type LocalAgentDetection
 } from '@shared/ai/localAgent'
 import type { ProjectionNotification, MessageProjectionView, ProjectionTarget } from '@shared/ai/messageProjection'
+import { PersonalAssistantQuestionPreviewSchema } from '@shared/ai/nativeInteraction'
 import { ProfileStarterModeSchema, ProfileStartersSchema } from '@shared/ai/profileStarters'
 import type {
   AiStreamAttachResponse,
@@ -226,6 +228,52 @@ const aiImagePayloadSchema = z.strictObject({
 
 // Keep the public output named so declaration emit does not expose FileEntry's private path brand.
 const aiImageOutputSchema: z.ZodType<{ files: FileEntry[] }> = z.object({ files: z.array(FileEntrySchema) })
+
+export const personalAssistantApprovalPreviewSchema = z.discriminatedUnion('kind', [
+  PersonalAssistantQuestionPreviewSchema,
+  z.strictObject({
+    kind: z.literal('shell'),
+    shell: z.enum(['bash', 'powershell']),
+    command: z.string(),
+    cwd: z.string(),
+    scope: z.enum(['sandbox', 'host']),
+    timeoutSeconds: z.number().positive().optional(),
+    risks: z.array(z.enum(['destructive', 'irreversible', 'network']))
+  }),
+  z.strictObject({
+    kind: z.literal('dispatch-work'),
+    effect: z.enum(['create', 'ordinary-conversation', 'revise', 'coordinate-project', 'transfer', 'new-worktree']),
+    scope: z.enum(['private', 'workspace', 'ordinary']),
+    agentName: z.string(),
+    agentLabel: z.string().optional(),
+    workTitle: z.string(),
+    workRef: z.string().optional(),
+    revision: z.int().positive().optional(),
+    conversationName: z.string().optional(),
+    conversationLabel: z.string().optional(),
+    workingDirectory: z.string().optional(),
+    instructions: z.array(z.string()),
+    attachments: z.array(z.strictObject({ name: z.string(), position: z.int().positive().optional() }))
+  }),
+  z.strictObject({
+    kind: z.literal('tool'),
+    toolName: z.string().min(1),
+    input: z.record(z.string(), z.json()),
+    canonicalTool: CanonicalToolCallSchema
+  }),
+  z.strictObject({ kind: z.literal('preview-unavailable') })
+])
+export type PersonalAssistantApprovalPreview = z.infer<typeof personalAssistantApprovalPreviewSchema>
+
+export const personalAssistantApprovalSchema = z.strictObject({
+  approvalId: z.string(),
+  createdAt: z.number(),
+  preview: personalAssistantApprovalPreviewSchema,
+  source: z
+    .strictObject({ workRef: z.string().min(1).optional(), workTitle: z.string(), agentName: z.string() })
+    .optional()
+})
+export type PersonalAssistantApproval = z.infer<typeof personalAssistantApprovalSchema>
 
 const aiStreamRegenerateShape = {
   trigger: z.literal('regenerate-message'),
