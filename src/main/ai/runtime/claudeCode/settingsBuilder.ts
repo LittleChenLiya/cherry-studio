@@ -689,7 +689,15 @@ export async function buildSystemPrompt(
     return {
       mcpInstructions,
       mcpInstructionsByServer,
-      systemPrompt: { type: 'preset', preset: 'claude_code', append, snapshot: false }
+      systemPrompt: {
+        type: 'preset',
+        preset: 'claude_code',
+        append,
+        // Per-session workspaces put a random session id in the preset's dynamic sections; the SDK
+        // re-injects them as the first user message so the cached system prompt stays stable (#28527).
+        excludeDynamicSections: true,
+        snapshot: false
+      }
     }
   }
   return {

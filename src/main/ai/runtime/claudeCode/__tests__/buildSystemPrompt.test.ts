@@ -173,6 +173,41 @@ describe('buildSystemPrompt — current workspace', () => {
   })
 })
 
+describe('buildSystemPrompt — prompt-cache prefix', () => {
+  const firstSession = '/tmp/managed-workspaces/2026-12-30/8b63a1f0-3c1d-4f2e-9a4b-1f0c2d3e4a5b'
+  const secondSession = '/tmp/managed-workspaces/2026-12-31/2f0d9c44-7a6b-4c8d-8e5f-0b9a8c7d6e5f'
+
+  it('strips the per-session dynamic sections from the native preset prompt', async () => {
+    const result = await buildSystemPrompt(makeAgent(), firstSession)
+
+    expect(result.systemPrompt).toMatchObject({
+      type: 'preset',
+      preset: 'claude_code',
+      excludeDynamicSections: true
+    })
+  })
+
+  it('renders an identical preset prompt for sessions with different workspaces', async () => {
+    const agent = makeAgent({ instructions: 'Do the task.' })
+
+    const first = await buildSystemPrompt(agent, firstSession)
+    const second = await buildSystemPrompt(agent, secondSession)
+
+    expect(second.systemPrompt).toEqual(first.systemPrompt)
+    expect(systemText(first.systemPrompt)).not.toContain(firstSession)
+    expect(systemText(second.systemPrompt)).not.toContain(secondSession)
+  })
+
+  it('leaves the flag off a custom system.md prompt, which carries the workspace path itself', async () => {
+    mockBuildPrompt.mockResolvedValueOnce({ base: { kind: 'custom', content: 'CUSTOM SYSTEM PROMPT' } })
+
+    const result = await buildSystemPrompt(makeAgent(), '/workspace/project-a')
+
+    expect(result.systemPrompt).toMatchObject({ type: 'custom', snapshot: false })
+    expect(result.systemPrompt).not.toHaveProperty('excludeDynamicSections')
+  })
+})
+
 describe('buildSystemPrompt — Agent System Prompt authority', () => {
   it.each([{ instructions: undefined }, { instructions: '' }, { instructions: '   ' }])(
     'leaves persona to identity snapshots when Agent System Prompt is blank: $instructions',
