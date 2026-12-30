@@ -17,7 +17,7 @@ vi.mock('@renderer/ipc', async (importOriginal) => ({
   ipcApi: { request, on }
 }))
 
-vi.mock('@cherrystudio/plugin-sdk/ui/agent', () => ({
+vi.mock('@renderer/hooks/plugins/agentScope', () => ({
   AgentConversation: ({ toolbar }: { toolbar: React.ReactNode }) => toolbar
 }))
 vi.mock('../cherryPluginWindowCommands', () => ({ createCherryPluginWindowCommands: () => ({}) }))
